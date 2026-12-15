@@ -40,7 +40,8 @@ Options:
 
 **Ingest resumes.** Each document is committed in its own transaction, so an
 interrupted run picks up where it left off. Chunks are keyed by `document_id`,
-the document's SAID, and a document whose SAID is already indexed is skipped.
+the document's SAID. A document is skipped only when exactly its expected chunks
+are indexed; a partly indexed one is replaced.
 
 An edited document has a new SAID, so it is indexed as a new document and its
 old version is left behind, just like a document removed from curation. A full
@@ -51,7 +52,9 @@ are still there. For the same reason it refuses to prune when any curated file
 could not be read or is not a valid Normalized Document; those files are
 skipped with a warning.
 
-`--rebuild` deletes the index and starts clean.
+`--rebuild` deletes the index and starts clean. With the `warm` backend it is
+refused while another process holds the store for writing, and a store too
+damaged to open is left for you to delete by hand.
 
 **Upgrading from an index built before #8.** Chunks are now stored in the
 [#8](https://github.com/trustoverip/egwg-reporting-tf-prototype-mcp/issues/8)
@@ -102,6 +105,18 @@ better "did we find anything" signal than any score: a result set where nothing
 matched any term means the corpus probably does not answer the question,
 however confident the cosine looks. The MCP tool puts the count in its header.
 
+## Index backends
+
+`TOIP_INDEX_BACKEND` chooses the index: `vectra` (default, `.index/`) or `warm`
+(`.index-warm/`). `warm` needs the optional
+[`warm-memory`](https://github.com/writerslogic/warm) package and adds its BM25
+matches to the search candidates. The server, `query` and `check-consistency`
+open the index read-only, so with `warm` you can run `ingest` while the server
+is up and restart it to pick up the new index. An index built with another
+embedding model is refused; rebuild it with `npm run ingest -- --rebuild`.
+`npm run compare-backends -- --data DIR --cases FILE` compares the backends
+on one corpus.
+
 ## Query the index directly
 
 Same search path as the MCP tool, without the server:
@@ -124,8 +139,8 @@ npm run query -- --wg "Ecosystem Governance" "reporting templates"
 force is ranked on its own chunks rather than on whatever survived of the
 global top 50. The match is a case-insensitive substring of any entry in
 `organizational_unit`; it is resolved against the distinct values in the index
-and passed to vectra as an exact-match list, because vectra's metadata filters
-have no substring operator. The MCP `search` tool behaves identically.
+and passed to the backend as an exact-match list, because backend metadata
+filters have no substring operator. The MCP `search` tool behaves identically.
 
 **CLI provenance status:** `npm run query -- --json "query"` reports separate `results` and `unresolved` entries. Both text and JSON modes return exit status 1 when indexed hits exist but none resolves. Empty searches exit 0; mixed results warn while returning the resolved subset. The MCP `search` response likewise reports withheld joins without counting them as successful results.
 
@@ -138,6 +153,16 @@ npm start
 Search results join each chunk to its curated document for the title, project
 and source, so the server reads the same curated directory as ingest. Set
 `TOIP_DATA_DIR` if it is not `../mcp_data_generation/data/curated`.
+
+## Reproducible SDK client evaluation
+
+The [prototype validation runbook](../docs/prototype-validation.md) invokes
+an actual MCP SDK stdio client against a fully synthetic Zoom/Confluence
+corpus and records failure outcomes separately from successful test execution.
+The [prototype-e2e workflow](../.github/workflows/prototype-e2e.yml) runs the
+Python and TypeScript suites, build and consumer-path probe. This is a
+diagnostic synthetic baseline, **not** human-adjudicated real-source retrieval
+quality or independent assurance. See [issue #26](https://github.com/trustoverip/egwg-reporting-tf-prototype-mcp/issues/26).
 
 ## Test
 
@@ -231,3 +256,22 @@ it is regenerated with the canonical Python SAID process and reindexed.
 This establishes agreement with the claimed content address, **not**
 source authenticity, source-system authorization, historical validity, or the
 integrity of stored vector chunks. The checks do not substitute for independent source or governance assurance.
+
+## Read-only consistency inspection
+
+Run `npm run check-consistency -- --data /path/to/curated --index /path/to/index`
+to examine the indexed chunks against the normalized-document directory.
+Without options, the tool uses the same default directories as ingestion and
+respects `TOIP_DATA_DIR`. It does not compute embeddings, mutate the index,
+prune entries, or claim to authenticate source files.
+
+The JSON report distinguishes missing parents, duplicate chunk IDs, invalid
+chunk metadata, malformed curated documents, duplicate document identifiers,
+and normalized documents without indexed chunks. Findings produce exit code 1;
+inaccessible index/input produces exit code 2; no findings produces exit code 0.
+
+A normalized document with indexable text lacking indexed chunks may be awaiting ingestion. Empty-text documents are exempt. An orphan may arise after a revised SAID
+before `--prune` is performed. These are operational observations, not
+automatic repair instructions. The tool checks normalized-document SAIDs using the retrieval verifier, but does not authenticate Raw Artifacts or permissions.
+
+Missing-parent findings are grouped by normalized document identifier with an affected-chunk count; the diagnostic remains read-only.
